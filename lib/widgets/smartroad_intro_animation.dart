@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:font_awesome_flutter/font_awesome_flutter.dart';
+import 'package:video_player/video_player.dart';
 import '../pages/login_screen.dart';
 
 /// Widget d'animation d'introduction SmartRoad
@@ -57,6 +59,12 @@ class _SmartRoadIntroAnimationState extends State<SmartRoadIntroAnimation>
   late AnimationController _scene6Controller;
   late AnimationController _scene7Controller;
   late AnimationController _scene8Controller;
+
+  // Contrôleur vidéo pour l'intro (affichée avant les scénarios)
+  VideoPlayerController? _introVideoController;
+  Future<void>? _introVideoInitialization;
+  bool _showVideo = true; // Afficher la vidéo en premier
+  bool _videoCompleted = false;
 
   int _currentScene = 0;
 
@@ -122,8 +130,38 @@ class _SmartRoadIntroAnimationState extends State<SmartRoadIntroAnimation>
       duration: const Duration(milliseconds: 15000),
     );
 
-    // Démarrer la première scène automatiquement
-    _scene1Controller.forward();
+    // Initialisation de la vidéo d'introduction (affichée avant les scénarios)
+    try {
+      _introVideoController = VideoPlayerController.asset('android/intro.mp4')
+        ..setLooping(true) // Activer la boucle infinie
+        ..setVolume(0);
+
+      _introVideoInitialization = _introVideoController!.initialize().then((_) {
+        if (!mounted) return;
+        setState(() {});
+        
+        // Activer la boucle infinie pour répéter la vidéo indéfiniment
+        _introVideoController!.setLooping(true);
+        
+        // Jouer la vidéo (elle se répétera automatiquement à l'infini)
+        _introVideoController!.play();
+      }).catchError((error) {
+        // En cas d'erreur, passer directement aux scénarios
+        print('Erreur lors du chargement de la vidéo: $error');
+        if (mounted) {
+          setState(() {
+            _showVideo = false;
+            _videoCompleted = true;
+          });
+          _scene1Controller.forward();
+        }
+      });
+    } catch (e) {
+      // Si l'initialisation échoue, passer directement aux scénarios
+      print('Erreur lors de l\'initialisation de la vidéo: $e');
+      _showVideo = false;
+      _videoCompleted = true;
+    }
   }
 
   void _goToNextScene() {
@@ -182,6 +220,30 @@ class _SmartRoadIntroAnimationState extends State<SmartRoadIntroAnimation>
     }
   }
 
+  void _onVideoCompleted() {
+    // Cette fonction n'est plus utilisée car la vidéo se répète à l'infini
+    // Elle est gardée pour compatibilité mais ne sera jamais appelée automatiquement
+  }
+
+  void _skipVideo() {
+    // Arrêter la vidéo et passer aux scénarios
+    if (_introVideoController != null && _introVideoController!.value.isInitialized) {
+      _introVideoController!.pause();
+      _introVideoController!.dispose();
+      _introVideoController = null;
+    }
+    
+    // Passer aux scénarios
+    if (mounted) {
+      setState(() {
+        _showVideo = false;
+        _videoCompleted = true;
+      });
+      // Démarrer la première scène
+      _scene1Controller.forward();
+    }
+  }
+
   void _skipToLogin() {
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
@@ -209,6 +271,8 @@ class _SmartRoadIntroAnimationState extends State<SmartRoadIntroAnimation>
     _scene6Controller.dispose();
     _scene7Controller.dispose();
     _scene8Controller.dispose();
+
+    _introVideoController?.dispose();
     super.dispose();
   }
 
@@ -359,20 +423,24 @@ class _SmartRoadIntroAnimationState extends State<SmartRoadIntroAnimation>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      backgroundColor: SmartRoadColors.blueDark, // Fond bleu foncé confiance
+      backgroundColor: Colors.black, // Fond noir pour laisser voir la vidéo
       body: Stack(
         children: [
-          // Contenu de la scène actuelle
-          AnimatedSwitcher(
-            duration: const Duration(milliseconds: 500),
-            child: _buildCurrentScene(),
-          ),
+          // Afficher soit la vidéo, soit les scénarios
+          if (_showVideo)
+            _buildVideoScreen()
+          else
+            // Contenu de la scène actuelle
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 500),
+              child: _buildCurrentScene(),
+            ),
           
-          // Boutons de navigation
-          _buildNavigationButtons(),
+          // Boutons de navigation (seulement si pas en mode vidéo)
+          if (!_showVideo) _buildNavigationButtons(),
           
-          // Bouton Skip (en haut à droite)
-          if (_currentScene < 7)
+          // Bouton Skip (en haut à droite) - Supprimé pendant la vidéo
+          if (!_showVideo && _currentScene < 7)
             Positioned(
               top: 50,
               right: 20,
@@ -389,6 +457,288 @@ class _SmartRoadIntroAnimationState extends State<SmartRoadIntroAnimation>
               ),
             ),
         ],
+      ),
+    );
+  }
+
+  // Widget pour afficher la vidéo en plein écran
+  Widget _buildVideoScreen() {
+    return FutureBuilder<void>(
+      future: _introVideoInitialization,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState != ConnectionState.done ||
+            _introVideoController == null ||
+            !_introVideoController!.value.isInitialized) {
+          // Afficher un loader pendant le chargement
+          return Container(
+            color: SmartRoadColors.blueDark,
+            child: const Center(
+              child: CircularProgressIndicator(
+                valueColor: AlwaysStoppedAnimation<Color>(Colors.white),
+              ),
+            ),
+          );
+        }
+
+        return GestureDetector(
+          onTap: _skipVideo, // Permettre de cliquer sur la vidéo pour passer
+          child: SizedBox.expand(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Vidéo en plein écran (remplit tout l'interface y compris en bas)
+                RepaintBoundary(
+                  child: FittedBox(
+                    fit: BoxFit.cover,
+                    alignment: Alignment.center,
+                    child: SizedBox(
+                      width: _introVideoController!.value.size.width,
+                      height: _introVideoController!.value.size.height,
+                      child: VideoPlayer(_introVideoController!),
+                    ),
+                  ),
+                ),
+                
+                // Overlay avec le design SmartRoad - Optimisé
+                RepaintBoundary(
+                  child: _buildVideoOverlay(),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // Widget pour l'overlay de la vidéo avec le design SmartRoad - Vidéo visible partout
+  Widget _buildVideoOverlay() {
+    return Container(
+      // Pas de gradient, complètement transparent pour voir la vidéo partout
+      color: Colors.transparent,
+      child: Stack(
+        children: [
+          // Réseau lumineux en arrière-plan (seulement si pas en mode performance)
+          if (!widget.lowPerformanceMode)
+            RepaintBoundary(
+              child: CustomPaint(
+                painter: VideoNetworkPainter(),
+                size: Size.infinite,
+              ),
+            ),
+          
+          // Contenu principal - Tous les éléments bien visibles
+          // Utiliser SafeArea seulement pour le contenu, pas pour cacher la vidéo
+          SafeArea(
+            minimum: EdgeInsets.zero, // Pas de marge minimale
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                const Spacer(flex: 2),
+                
+                // Titre SmartRoad avec halo sur le "o"
+                _buildSmartRoadTitle(),
+                
+                const SizedBox(height: 20),
+                
+                // Sous-titre avec meilleure visibilité
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  child: Text(
+                    'Prevenir les risques avant d\'arriver',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: 0.8,
+                      shadows: [
+                        Shadow(
+                          color: Colors.black.withValues(alpha: 0.8),
+                          blurRadius: 8,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
+                
+                const Spacer(flex: 3),
+                
+                // Bouton de navigation circulaire
+                _buildNavigationButton(),
+                
+                const SizedBox(height: 50),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Titre Trig-Esalama avec effet de halo sur le "E" - Corrigé pour éviter le débordement
+  Widget _buildSmartRoadTitle() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          // Ajuster la taille de la police selon la largeur disponible
+          final maxWidth = constraints.maxWidth;
+          final fontSize = maxWidth > 400 ? 48.0 : (maxWidth > 350 ? 42.0 : 36.0);
+          final letterSpacing = maxWidth > 400 ? 2.0 : 1.5;
+          
+          return Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Flexible(
+                child: Text(
+                  'Trig-',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: letterSpacing,
+                    shadows: [
+                      Shadow(
+                        color: Colors.black.withValues(alpha: 0.8),
+                        blurRadius: 12,
+                        offset: const Offset(0, 3),
+                      ),
+                      Shadow(
+                        color: Colors.black.withValues(alpha: 0.6),
+                        blurRadius: 20,
+                        offset: const Offset(0, 0),
+                      ),
+                    ],
+                  ),
+                  overflow: TextOverflow.visible,
+                ),
+              ),
+              // Lettre "E" avec halo lumineux - Plus visible
+              Stack(
+                alignment: Alignment.center,
+                children: [
+                  // Halo lumineux externe
+                  Container(
+                    width: fontSize * 1.15,
+                    height: fontSize * 1.15,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: SmartRoadColors.yellowBright.withValues(alpha: 0.9),
+                          blurRadius: 25,
+                          spreadRadius: 8,
+                        ),
+                        BoxShadow(
+                          color: SmartRoadColors.orangeRisk.withValues(alpha: 0.7),
+                          blurRadius: 35,
+                          spreadRadius: 15,
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Halo lumineux interne
+                  Container(
+                    width: fontSize * 0.96,
+                    height: fontSize * 0.96,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: SmartRoadColors.yellowBright.withValues(alpha: 0.6),
+                          blurRadius: 15,
+                          spreadRadius: 3,
+                        ),
+                      ],
+                    ),
+                  ),
+                  // Lettre "E"
+                  Text(
+                    'E',
+                    style: TextStyle(
+                      color: SmartRoadColors.yellowBright,
+                      fontSize: fontSize,
+                      fontWeight: FontWeight.bold,
+                      letterSpacing: letterSpacing,
+                      shadows: [
+                        Shadow(
+                          color: SmartRoadColors.orangeRisk.withValues(alpha: 0.9),
+                          blurRadius: 20,
+                          offset: const Offset(0, 0),
+                        ),
+                        Shadow(
+                          color: Colors.black.withValues(alpha: 0.5),
+                          blurRadius: 10,
+                          offset: const Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              Flexible(
+                child: Text(
+                  'salama',
+                  style: TextStyle(
+                    color: Colors.white,
+                    fontSize: fontSize,
+                    fontWeight: FontWeight.bold,
+                    letterSpacing: letterSpacing,
+                    shadows: [
+                      Shadow(
+                        color: Colors.black.withValues(alpha: 0.8),
+                        blurRadius: 12,
+                        offset: const Offset(0, 3),
+                      ),
+                      Shadow(
+                        color: Colors.black.withValues(alpha: 0.6),
+                        blurRadius: 20,
+                        offset: const Offset(0, 0),
+                      ),
+                    ],
+                  ),
+                  overflow: TextOverflow.visible,
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  // Bouton de navigation circulaire - Amélioré pour meilleure visibilité
+  Widget _buildNavigationButton() {
+    return GestureDetector(
+      onTap: _skipVideo,
+      child: Container(
+        width: 70,
+        height: 70,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          shape: BoxShape.circle,
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.5),
+              blurRadius: 15,
+              offset: const Offset(0, 5),
+            ),
+            BoxShadow(
+              color: Colors.white.withValues(alpha: 0.3),
+              blurRadius: 10,
+              offset: const Offset(0, -2),
+            ),
+          ],
+        ),
+        child: const Icon(
+          Icons.arrow_forward,
+          color: Colors.black87,
+          size: 32,
+        ),
       ),
     );
   }
@@ -3797,5 +4147,75 @@ class ParticlePainter extends CustomPainter {
   @override
   bool shouldRepaint(covariant ParticlePainter oldDelegate) {
     return (oldDelegate.progress - progress).abs() > 0.05;
+  }
+}
+
+/// Peintre pour le réseau lumineux de la vidéo (lignes et nœuds orange/jaune)
+class VideoNetworkPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final nodePaint = Paint()
+      ..style = PaintingStyle.fill;
+
+    // Définir les nœuds (points de connexion)
+    final nodes = [
+      {'x': 0.15, 'y': 0.25, 'size': 8, 'color': SmartRoadColors.orangeRisk},
+      {'x': 0.35, 'y': 0.20, 'size': 6, 'color': SmartRoadColors.yellowBright},
+      {'x': 0.55, 'y': 0.30, 'size': 10, 'color': SmartRoadColors.orangeRisk},
+      {'x': 0.75, 'y': 0.25, 'size': 7, 'color': SmartRoadColors.yellowBright},
+      {'x': 0.20, 'y': 0.50, 'size': 9, 'color': SmartRoadColors.orangeRisk},
+      {'x': 0.45, 'y': 0.55, 'size': 8, 'color': SmartRoadColors.yellowBright},
+      {'x': 0.70, 'y': 0.60, 'size': 6, 'color': SmartRoadColors.orangeRisk},
+      {'x': 0.30, 'y': 0.75, 'size': 10, 'color': SmartRoadColors.yellowBright},
+      {'x': 0.60, 'y': 0.80, 'size': 7, 'color': SmartRoadColors.orangeRisk},
+      {'x': 0.85, 'y': 0.70, 'size': 8, 'color': SmartRoadColors.yellowBright},
+    ];
+
+    // Lignes de connexion supprimées (comme demandé)
+
+    // Dessiner les nœuds
+    for (var node in nodes) {
+      final x = size.width * (node['x'] as double);
+      final y = size.height * (node['y'] as double);
+      final radius = (node['size'] as double);
+      final color = node['color'] as Color;
+
+      // Halo autour du nœud
+      nodePaint.color = color.withValues(alpha: 0.3);
+      canvas.drawCircle(Offset(x, y), radius + 5, nodePaint);
+
+      // Nœud principal
+      nodePaint.color = color.withValues(alpha: 0.9);
+      canvas.drawCircle(Offset(x, y), radius, nodePaint);
+
+      // Point central brillant
+      nodePaint.color = Colors.white.withValues(alpha: 0.8);
+      canvas.drawCircle(Offset(x, y), radius * 0.4, nodePaint);
+    }
+
+    // Ajouter quelques petits points lumineux supplémentaires
+    final smallPoints = [
+      {'x': 0.10, 'y': 0.40, 'color': Colors.white},
+      {'x': 0.25, 'y': 0.35, 'color': SmartRoadColors.blueLight},
+      {'x': 0.50, 'y': 0.45, 'color': Colors.white},
+      {'x': 0.65, 'y': 0.50, 'color': SmartRoadColors.blueLight},
+      {'x': 0.40, 'y': 0.70, 'color': Colors.white},
+      {'x': 0.80, 'y': 0.65, 'color': SmartRoadColors.blueLight},
+    ];
+
+    for (var point in smallPoints) {
+      final x = size.width * (point['x'] as double);
+      final y = size.height * (point['y'] as double);
+      final color = point['color'] as Color;
+
+      nodePaint.color = color.withValues(alpha: 0.6);
+      canvas.drawCircle(Offset(x, y), 3, nodePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant VideoNetworkPainter oldDelegate) {
+    // Ne jamais redessiner - c'est statique
+    return false;
   }
 }
